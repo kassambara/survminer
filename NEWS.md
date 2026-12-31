@@ -307,6 +307,17 @@
 
 ## Bug fixes
 
+- `ggadjustedcurves()` and `surv_adjustedcurves()` with `method = "marginal"` now
+  weight each group by its inverse probability given the covariates, estimated on
+  the whole data, or by the odds `(1 - p) / p` when a separate `reference` is
+  given. `1 / p` from a model of the group stacked on the reference was used for
+  both, which left part of the confounding in the curves. Covariates written after
+  `strata()` in the model formula are no longer left out of the balancing, models
+  with the grouping variable as an ordinary term and 0/1 or logical grouping
+  variables no longer fail, and the curves no longer depend on how the group labels
+  sort. Marginal curves change; those of the
+  other methods do not.
+
 - The log-scale time axes (`ggsurvplot(fun = "cloglog")`, log-x risk/event tables
   and the number-at-risk censor plot) no longer use the ggplot2 `trans` scale
   argument that ggplot2 3.5.0 renamed to `transform`; the axis is unchanged.

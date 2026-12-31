@@ -5,6 +5,7 @@ NULL
 #' @importFrom dplyr summarise
 #' @importFrom stats formula
 #' @importFrom stats glm
+#' @importFrom survival strata
 #' @importFrom survival survexp
 #' @importFrom dplyr group_by
 #' @importFrom survival survfit
@@ -17,7 +18,7 @@ NULL
 #'
 #' For \code{method = "average"} a separate survival curve is plotted for each level of a variable listed as \code{variable}. If this argument is not specified, then it will be extracted from the \code{strata} component of \code{fit} argument.  Each curve presents an expected survival calculated for subpopulation from \code{data} based on a Cox model \code{fit}. Note that in this method subpopulations are NOT balanced.
 #'
-#' For \code{method = "marginal"} a survival curve is plotted for each level of a grouping variable selected by \code{variable} argument. If this argument is not specified, then it will be extracted from the \code{strata} component of \code{fit} object.  Subpopulations are balanced with respect to variables in the \code{fit} formula to keep distributions similar to these in the \code{reference} population. If no reference population is specified, then the whole \code{data} is used as a reference population instead. The balancing is performed in a following way: (1) for each subpopulation a logistic regression model is created to model the odds of being in the subpopulation against the reference population given the other variables listed in a \code{fit} object, (2) reverse probabilities of belonging to a specified subpopulation are used as weights in the Cox model, (3) the Cox model is refitted with weights taken into account, (4) expected survival curves are calculated for each subpopulation based on a refitted weighted model.
+#' For \code{method = "marginal"} a survival curve is plotted for each level of a grouping variable selected by \code{variable} argument. If this argument is not specified, then it will be extracted from the \code{strata} component of \code{fit} object.  Subpopulations are balanced with respect to variables in the \code{fit} formula to keep distributions similar to these in the \code{reference} population. If no reference population is specified, then the whole \code{data} is used as a reference population instead. The balancing is performed in a following way: (1) for each subpopulation a logistic regression model, given the other variables listed in a \code{fit} object, is created for the probability p of being in the subpopulation; it is fitted to the whole \code{data}, or, if a \code{reference} population other than \code{data} is specified, to the subpopulation together with the reference population, (2) the weights in the Cox model are 1/p, or (1-p)/p if a \code{reference} population other than \code{data} is specified, (3) the Cox model is refitted with weights taken into account, (4) expected survival curves are calculated for each subpopulation based on a refitted weighted model.
 #'
 #' For \code{method = "conditional"} a separate survival curve is plotted for each level of a grouping variable selected by \code{variable} argument. If this argument is not specified, then it will be extracted from the \code{strata} component of \code{fit} object.  Subpopulations are balanced in a following way: (1) the data is replicated as many times as many subpopulations are considered (say k), (2) for each row in original data a set of k copies are created and for every copy a different value of a grouping variable is assigned, this will create a new dataset balanced in terms of grouping variables, (3) expected survival is calculated for each subpopulation based on the new artificial dataset. Here the model \code{fit} is not refitted.
 #'
@@ -438,21 +439,29 @@ ggadjustedcurves.marginal <- function(data, fit, variable, reference, size = 1) 
   time <- surv <- NULL
 
   lev <- sort(unique(data[,variable]))
-  reference[,variable] = "_reference_"
-  df0 <- reference
-  form <- paste(variable, "~", gsub(as.character(formula(fit))[3], pattern="\\+ *strata.*[^\\)].", replacement=""))
+  # By default the reference is the data itself, which contains the groups.
+  internal <- identical(reference, data)
+  reference[,variable] <- data[1,variable]
+  form <- as.formula(paste(".in_group ~", .balancing_terms(fit, variable)))
 
-  allRes <- list()
   rwt <- numeric(nrow(data))
   for (level in lev) {
     indexes <- which(data[,variable] == level)
     if (length(indexes) > 0) {
-      df1 <- data[indexes, ]
-      ndf <- rbind(df0, df1)
-      ndf[,variable] <- factor(ndf[,variable])
-      model <- glm(as.formula(form), ndf, family="binomial")
-      allRes[[level]] <- predict(model, newdata = data, type = "response")
-      rwt[indexes] <- 1/allRes[[level]][indexes]
+      if (internal) {
+        ndf <- data
+        ndf$.in_group <- data[,variable] == level
+      } else {
+        ndf <- rbind(reference, data[indexes, ])
+        ndf$.in_group <- rep(c(FALSE, TRUE), c(nrow(reference), length(indexes)))
+      }
+      model <- glm(form, ndf, family = "binomial")
+      # Predict on the rows the model was fitted to: terms such as cut(x, 3) or
+      # x - mean(x) take other values on a subset.
+      p <- predict(model, newdata = ndf, type = "response")[which(ndf$.in_group)]
+      # Inverse probability of the group within the data, or, for a separate
+      # reference stacked on the group, the odds of belonging to the reference.
+      rwt[indexes] <- if (internal) 1/p else (1 - p)/p
     }
   }
 
@@ -478,6 +487,18 @@ ggadjustedcurves.marginal <- function(data, fit, variable, reference, size = 1) 
   # ggplot(curve, aes(x = time, y = surv, color=variable)) +
   #   geom_step(size = size)
   curve
+}
+
+# Right-hand side with every term of the model, leaving the grouping variable out
+# of the terms that involve it (strata(g) is dropped, g:z becomes z).
+.balancing_terms <- function(fit, variable) {
+  factors <- attr(stats::terms(fit), "factors")
+  if (length(factors) == 0) return("1")
+  vars <- rownames(factors)
+  is_group <- vapply(vars, function(v) variable %in% all.vars(str2lang(v)), logical(1))
+  labels <- apply(factors > 0, 2, function(used) paste(vars[used & !is_group], collapse = ":"))
+  labels <- unique(labels[nzchar(labels)])
+  if (length(labels) == 0) "1" else paste(labels, collapse = " + ")
 }
 
 ggadjustedcurves.conditional <- function(data, fit, variable, size = 1) {
